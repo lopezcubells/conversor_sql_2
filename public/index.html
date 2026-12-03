@@ -2778,7 +2778,7 @@
         { titulo: "Tabla de cobertura", origen: "cobertura_semanal", campos: [
           ["COD", "cod_corto"], ["Descripción", "descripcion"], ["Rubro", "rubro"],
           ["Planta", "planta"], ["Arranque", "arranque"], ["Recepciones", "recepciones"],
-          ["Quiebres", "quiebres"], ["Columnas de días", "dia_1 … dia_14"],
+          ["Quiebres", "quiebres"], ["Columnas de días", "dia_1 … dia_N: todas las que devuelva cobertura_semanal"],
         ]},
         { titulo: "Filtros (en el navegador)", origen: "cobertura_semanal", campos: [
           ["Código insumo", "cod_corto"],
@@ -3975,7 +3975,16 @@
   }
 
   // ── Render tabla paginada ──
-  const DIA_COLS = Array.from({length:14}, (_,i) => `dia_${i+1}`);
+  // Columnas de días: las que devuelva cobertura_semanal (dia_1, dia_2, …). Antes
+  // estaba fijo en 14 y cortaba los rangos más largos; ahora se toman de los datos.
+  let DIA_COLS = Array.from({length:14}, (_,i) => `dia_${i+1}`);
+  function cobDetectarDias(rows) {
+    if (!rows || !rows.length) return;
+    const cols = Object.keys(rows[0])
+      .filter(k => /^dia_\d+$/.test(k))
+      .sort((a, b) => parseInt(a.slice(4)) - parseInt(b.slice(4)));
+    if (cols.length) DIA_COLS = cols;
+  }
   const DIAS_SEMANA = ["Dom","Lun","Mar","Mié","Jue","Vie","Sáb"];
 
   // Genera las etiquetas "Lun 7/7", "Mar 8/7", etc. a partir de fe_inicio_semana
@@ -4116,6 +4125,7 @@
       if (!res.ok) throw new Error(data.error || "Error desconocido");
 
       cobAllData = data.rows;
+      cobDetectarDias(cobAllData);  // cuántas columnas de días trajo la función
       cobCalcDiaLabels(ini);  // actualizar encabezados con fechas reales
       cobSort = { col: null, dir: "asc" };
       cobPage = 0;
