@@ -141,18 +141,28 @@ solo en 127.0.0.1). No duplica código:
   sumarlo a la lista de `armarPagina()`. Probarlo con `node consumo-local/servidor.js`
   (sin base responde 503, pero la página tiene que cargar sin errores).
 
-## Inmovilizados: "GENERAR HTML" (foto de la pestaña)
+## "GENERAR HTML" (foto de una pestaña): Inmovilizados y Recepciones
 
 El botón descarga un HTML autocontenido que **vuelve a dibujar la pestaña con
-su propio código**: corta de la página el bloque de JS entre los marcadores
-`// ── Inmovilizados ──` y `// ── Recepciones ──`, toma el panel tal como vino
-en el HTML (`inmPanelOriginal`), las últimas respuestas guardadas por
-`inmPedir` (todas las consultas de la pestaña pasan por ahí, no por `fetch`),
-Chart.js embebido y las miniaturas en base64 (las URL de imagen salen de
-`inmImgUrl`). Dentro de la foto un `fetch` falso responde con esos datos.
-Por eso: **no renombrar esos marcadores**, las consultas nuevas de la pestaña
-van con `inmPedir`, las imágenes con `inmImgUrl`, y si el bloque empieza a usar
-un ayudante de afuera (hoy solo `nsEsc`), sumarlo al armado en `inmGenerarHtml`.
+su propio código**. Lo común vive en el bloque "Foto HTML de una pestaña"
+(`fotoCodigo`, `fotoArmar`, `fotoDescargar`): corta de la página el bloque de
+JS de la pestaña entre su marcador y el de la siguiente (`// ── Inmovilizados ──`
+→ `// ── Recepciones ──` → `// ── Nivel de servicio ──`), toma el panel tal como
+vino en el HTML (`inmPanelOriginal` / `recPanelOriginal`), las últimas
+respuestas guardadas por `inmPedir` / `recPedir` y Chart.js embebido. Dentro de
+la foto un `fetch` falso responde con esos datos y rechaza todo lo que no sea
+GET. Cada pestaña agrega lo suyo en `inmGenerarHtml` / `recGenerarHtml`: el
+estado de la pantalla y un `arranque` que la deja igual (Inmovilizados suma las
+miniaturas de R2 en base64, vía `inmImgUrl`; Recepciones, el orden exacto de
+las filas y la clasificación guardada).
+
+Por eso: **no renombrar esos marcadores**; las consultas nuevas de esas
+pestañas van con `inmPedir` / `recPedir` (no con `fetch`), las imágenes de
+Inmovilizados con `inmImgUrl`; si el bloque empieza a usar un ayudante de
+afuera, sumarlo a `ayudantes` / `constantes` en su `GenerarHtml`; y un estado
+nuevo de la pantalla (filtro, orden, plegable) hay que guardarlo y restaurarlo
+ahí o la foto no saldrá igual. Un elemento que el código toca al arrancar no se
+puede quitar del panel: se esconde con `ocultar`.
 En `index.html` nunca escribir el cierre de etiqueta script literal, ni en un
 comentario: corta el script principal (va como `<\/script>`).
 

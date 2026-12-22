@@ -1753,6 +1753,7 @@
     <div style="display:flex;align-items:center;gap:10px">
       <span id="rec-ultima-act" style="font-size:11px;color:var(--muted)"></span>
       <button class="btn btn-primary" id="rec-btn-actualizar">🔄 Actualizar</button>
+      <button class="btn btn-primary" id="rec-generar-html" title="Descarga un HTML con la pestaña tal cual se ve ahora: gráficos, tablas, filtros y tooltips. Se abre sin conexión y sin entrar a la app.">GENERAR HTML</button>
     </div>
   </div>
 
@@ -2933,6 +2934,7 @@
         "Los rubros fuera de la lista blanca se descartan al cargar, comparando sin tildes ni mayúsculas.",
         "Costo de recepciones tiene filtros propios: no usa los de arriba (rubro, unidad de negocio, fechas) ni la lista blanca. Ignora los rubros vacíos y los que no tienen grupo.",
         "El grupo se asigna en el navegador: primero por artículo (cod_corto sin espacios ni mayúsculas), después por rubro (sin tildes ni mayúsculas). Guardar las tablas auxiliares redibuja el gráfico sin volver a consultar el costo.",
+        "GENERAR HTML no consulta la base de nuevo: descarga una foto con la última respuesta de view_recepciones_2026 y del costo mensual, la clasificación guardada (rec_grupos_rubro y rec_grupos_articulo) y Chart.js embebido. Arranca con los filtros, el orden, la página y los desplegables de ese momento, y se puede seguir filtrando; las tablas de clasificación quedan de solo lectura. Se abre sin conexión ni login.",
       ],
     },
 
@@ -3256,6 +3258,108 @@
       <button class="btn btn-outline" ${offset + limit >= total ? "disabled" : ""} onclick="${loadFn}(${offset + limit})">Siguiente →</button>
     `;
   }
+
+  // ── Foto HTML de una pestaña (botones "GENERAR HTML") ──
+  // La foto es un HTML autocontenido que vuelve a dibujar la pestaña con SU
+  // PROPIO código (el bloque de JS cortado de esta página entre su marcador y el
+  // de la pestaña siguiente), el panel tal como vino en el HTML, los datos de ese
+  // momento y Chart.js embebido. Adentro, un fetch falso responde con esos datos
+  // (y rechaza todo lo que no sea GET). Así conserva gráficos, leyendas y
+  // tooltips, y se abre sin conexión ni login. Ver CLAUDE.md.
+  //
+  // Ojo: en este archivo nunca escribir el cierre de etiqueta script literal, ni
+  // en un comentario: cortaría el script principal. Va siempre como "<\/script>".
+
+  const fotoJs   = t => String(t).replace(/<\/script/gi, "<\\/script");
+  const fotoJson = v => JSON.stringify(v).replace(/</g, "\\u003c");
+
+  // Bloque de JS de una pestaña: desde "// ── desde ──" hasta "// ── hasta ──"
+  function fotoCodigo(desde, hasta) {
+    const ini = "\n  // ── " + desde + " ──\n", fin = "\n  // ── " + hasta + " ──\n";
+    const fuente = [...document.scripts].map(s => s.textContent).find(t => t.includes(ini)) || "";
+    const a = fuente.indexOf(ini), b = fuente.indexOf(fin, a);
+    if (a < 0 || b < 0) throw new Error("No se encontró el código de la pestaña.");
+    return fuente.slice(a, b);
+  }
+
+  // Chart.js y datalabels embebidos (si el CDN no responde, quedan enlazados)
+  async function fotoLibs() {
+    const libs = [];
+    for (const s of document.querySelectorAll('script[src*="chart.umd"], script[src*="chartjs-plugin-datalabels"]')) {
+      try {
+        const r = await fetch(s.src);
+        if (!r.ok) throw new Error();
+        libs.push(`<script>${fotoJs(await r.text())}<\/script>`);
+      } catch { libs.push(`<script src="${s.src}"><\/script>`); }
+    }
+    return libs.join("\n");
+  }
+
+  // o: { titulo, subtitulo, panel (outerHTML original), ocultar: [ids],
+  //      cssExtra, datos: { url: json }, foto: {…otros datos para window.FOTO},
+  //      ayudantes: [funciones compartidas], constantes: { nombre: valor },
+  //      codigo, arranque (JS que deja la pestaña como estaba) }
+  async function fotoArmar(o) {
+    const css   = [...document.querySelectorAll("style")].map(s => s.textContent).join("\n");
+    const panel = o.panel.replace('class="pane"', 'class="pane active"');
+    const ocultar = (o.ocultar || []).map(id => `#${id}`).join(", ");
+    return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${nsEsc(o.titulo)}</title>
+<style>${css}</style>
+<style>
+  .foto-cab { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+              padding: 22px 32px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .foto-cab h1 { font-size: 18px; font-weight: 700; }
+  .foto-cab div { font-size: 12px; color: var(--muted); }
+  ${ocultar ? ocultar + " { display: none !important; }" : ""}
+  ${o.cssExtra || ""}
+</style>
+</head>
+<body>
+<div class="foto-cab">
+  <h1>${nsEsc(o.titulo)}</h1>
+  <div>${nsEsc(o.subtitulo || "")}</div>
+</div>
+${panel}
+<div id="toast"></div>
+${await fotoLibs()}
+<script>
+window.FOTO = Object.assign(${fotoJson(o.foto || {})}, { datos: ${fotoJson(o.datos)} });
+// Las consultas se responden con los datos guardados al generar la foto
+window.fetch = async (url, op) => {
+  const json = (d, status) => new Response(JSON.stringify(d), { status, headers: { "Content-Type": "application/json" } });
+  if (op && op.method && op.method.toUpperCase() !== "GET") return json({ error: "La foto es de solo lectura" }, 403);
+  const d = window.FOTO.datos[String(url)];
+  return d === undefined ? json({ error: "Dato no incluido en la foto" }, 404) : json(d, 200);
+};
+const API = "";
+${(o.ayudantes || []).map(f => fotoJs(f.toString())).join("\n")}
+${Object.entries(o.constantes || {}).map(([k, v]) => `const ${k} = ${fotoJson(v)};`).join("\n")}
+${fotoJs(o.codigo)}
+${fotoJs(o.arranque)}
+<\/script>
+</body>
+</html>`;
+  }
+
+  // Descarga el HTML como "<prefijo>_AAAA-MM-DD_HHMM.html" y lo avisa
+  function fotoDescargar(html, prefijo, ahora, aviso) {
+    const pad = n => String(n).padStart(2, "0");
+    const nombre = `${prefijo}_${ahora.getFullYear()}-${pad(ahora.getMonth() + 1)}-${pad(ahora.getDate())}_${pad(ahora.getHours())}${pad(ahora.getMinutes())}.html`;
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = nombre;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast(`Listo: ${nombre} (${(blob.size / 1048576).toFixed(1)} MB${aviso ? ", " + aviso : ""})`);
+  }
+
+  const fotoFechaTxt = d => d.toLocaleString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
 
   // ── Rubros Detallado: dashboard de inventario ──
@@ -4182,10 +4286,10 @@
     return res;
   }
 
-  // URL de la miniatura de un artículo. Dentro de la foto (window.INM_FOTO) las
+  // URL de la miniatura de un artículo. Dentro de la foto (window.FOTO) las
   // imágenes van embebidas; si no hay, "data:," falla y queda el recuadro 📷.
   function inmImgUrl(cod) {
-    if (window.INM_FOTO) return window.INM_FOTO.imgs[String(cod)] || "data:,";
+    if (window.FOTO) return (window.FOTO.imgs || {})[String(cod)] || "data:,";
     return `${API}/api/r2/imagen-codigo?cod=${encodeURIComponent(cod)}`;
   }
 
@@ -4979,19 +5083,10 @@
   }
 
   // ── GENERAR HTML: foto de la pestaña ──
-  // Arma un HTML autocontenido que vuelve a dibujar la pestaña con este mismo
-  // código (el bloque de JS de Inmovilizados, cortado de la página por sus
-  // marcadores), las respuestas guardadas por inmPedir, Chart.js embebido y las
-  // miniaturas en base64. Así conserva gráficos, leyendas y tooltips (con su
-  // imagen y su gráfico mini), y se abre sin conexión ni login. El filtro de
-  // rubros queda congelado: la foto solo tiene los datos de ese filtro.
+  // Ver "Foto HTML de una pestaña" (fotoArmar). Acá se suman las miniaturas de
+  // R2 en base64 y el estado de la pantalla. El filtro de rubros queda
+  // congelado: la foto solo tiene los datos de ese filtro.
   document.getElementById("inm-generar-html")?.addEventListener("click", inmGenerarHtml);
-
-  // Texto seguro para meter dentro de un bloque script (sin cierres de etiqueta).
-  // Ojo: en este archivo nunca escribir el cierre de script literal, ni en un
-  // comentario: cortaría el script principal. Va siempre como "<\/script>".
-  const inmFotoJs   = t => String(t).replace(/<\/script/gi, "<\\/script");
-  const inmFotoJson = v => JSON.stringify(v).replace(/</g, "\\u003c");
 
   // Miniatura como data URL, achicada (en la pestaña se ven a 64 y 120 px de alto)
   async function inmFotoImagen(cod) {
@@ -5028,27 +5123,9 @@
       const datos = {};
       for (const [k, p] of inmFotoResp) { const d = await p; if (d != null) datos[k] = d; }
       if (!Object.keys(datos).some(k => k.includes("/pareto"))) throw new Error("Esperá a que termine de cargar la pestaña.");
+      const codigo = fotoCodigo("Inmovilizados", "Recepciones");
 
-      // 2. El código de la pestaña, tal cual está en esta página
-      const fuente = [...document.scripts].map(s => s.textContent)
-        .find(t => t.includes("\n  // ── Inmovilizados ──\n")) || "";
-      const ini = fuente.indexOf("\n  // ── Inmovilizados ──\n");
-      const fin = fuente.indexOf("\n  // ── Recepciones ──\n", ini);
-      if (ini < 0 || fin < 0) throw new Error("No se encontró el código de la pestaña.");
-      const codigo = fuente.slice(ini, fin);
-
-      // 3. Chart.js y datalabels embebidos (si el CDN no responde, quedan enlazados)
-      btn.textContent = "Bibliotecas…";
-      const libs = [];
-      for (const s of document.querySelectorAll('script[src*="chart.umd"], script[src*="chartjs-plugin-datalabels"]')) {
-        try {
-          const r = await fetch(s.src);
-          if (!r.ok) throw new Error();
-          libs.push(`<script>${inmFotoJs(await r.text())}<\/script>`);
-        } catch { libs.push(`<script src="${s.src}"><\/script>`); }
-      }
-
-      // 4. Imágenes: artículos A del Pareto (los que tienen tooltip con miniatura) y el Top 5
+      // 2. Imágenes: artículos A del Pareto (los que tienen tooltip con miniatura) y el Top 5
       const cods = new Set(inmParetoFilas.filter(r => !r.grupo).map(r => String(r.cod_corto)));
       const agot = Object.entries(datos).find(([k]) => k.includes("/agotamiento"));
       ((agot && agot[1].rows) || []).forEach(r => cods.add(String(r.cod_corto)));
@@ -5063,60 +5140,32 @@
       };
       await Promise.all(Array.from({ length: 6 }, trabajar));
 
-      // 5. Estado de la pantalla y armado
+      // 3. Estado de la pantalla y armado
       btn.textContent = "Armando…";
-      const ahora   = new Date();
+      const ahora    = new Date();
       const elegidos = inmGetRubros();
-      const total   = document.querySelectorAll("#inm-rubro-checks input").length;
-      const estado  = {
-        rubros: elegidos,
-        ocultas: [...inmEvolOcultas],
-        filtroColapsado: document.getElementById("inm-rubro-body").classList.contains("collapsed"),
-      };
-      const fechaTxt = ahora.toLocaleString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      const total    = document.querySelectorAll("#inm-rubro-checks input").length;
       const alcance  = !total || !elegidos.length || elegidos.length === total ? "todos los rubros"
                      : `${elegidos.length} de ${total} rubros`;
-      const css   = [...document.querySelectorAll("style")].map(s => s.textContent).join("\n");
-      const panel = inmPanelOriginal
-        .replace(/<button[^>]*id="inm-generar-html"[\s\S]*?<\/button>/, "")
-        .replace('class="pane"', 'class="pane active"');
-
-      const html = `<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Inmovilizados · foto del ${nsEsc(fechaTxt)}</title>
-<style>${css}</style>
-<style>
-  .inm-foto-cab { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-                  padding: 22px 32px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
-  .inm-foto-cab h1 { font-size: 18px; font-weight: 700; }
-  .inm-foto-cab div { font-size: 12px; color: var(--muted); }
-  #inm-rubro-checks label { cursor: default !important; }
-</style>
-</head>
-<body>
-<div class="inm-foto-cab">
-  <h1>Inmovilizados · foto del ${nsEsc(fechaTxt)}</h1>
-  <div>Reporte de indicadores - Insumos · ${nsEsc(alcance)} · el filtro de rubros queda fijo en la foto</div>
-</div>
-${panel}
-<div id="toast"></div>
-${libs.join("\n")}
-<script>
-window.INM_FOTO = { datos: ${inmFotoJson(datos)}, imgs: ${inmFotoJson(imgs)}, estado: ${inmFotoJson(estado)} };
-// Las consultas se responden con los datos guardados al generar la foto
-window.fetch = async url => {
-  const d = window.INM_FOTO.datos[String(url)];
-  return new Response(JSON.stringify(d === undefined ? { error: "Dato no incluido en la foto" } : d),
-                      { status: d === undefined ? 404 : 200, headers: { "Content-Type": "application/json" } });
-};
-const API = "";
-${inmFotoJs(nsEsc.toString())}
-${inmFotoJs(codigo)}
-(async () => {
-  const e = window.INM_FOTO.estado;
+      const html = await fotoArmar({
+        titulo: `Inmovilizados · foto del ${fotoFechaTxt(ahora)}`,
+        subtitulo: `Reporte de indicadores - Insumos · ${alcance} · el filtro de rubros queda fijo en la foto`,
+        panel: inmPanelOriginal,
+        ocultar: ["inm-generar-html"],
+        cssExtra: "#inm-rubro-checks label { cursor: default !important; }",
+        datos,
+        foto: {
+          imgs,
+          estado: {
+            rubros: elegidos,
+            ocultas: [...inmEvolOcultas],
+            filtroColapsado: document.getElementById("inm-rubro-body").classList.contains("collapsed"),
+          },
+        },
+        ayudantes: [nsEsc],
+        codigo,
+        arranque: `(async () => {
+  const e = window.FOTO.estado;
   await inmInitRubros();
   const marcados = new Set(e.rubros);
   document.querySelectorAll("#inm-rubro-checks input").forEach(cb => {
@@ -5132,23 +5181,10 @@ ${inmFotoJs(codigo)}
   inmEvolOcultas.clear();
   e.ocultas.forEach(t => inmEvolOcultas.add(t));
   await inmLoad();
-})();
-<\/script>
-</body>
-</html>`;
-
-      // 6. Descarga
-      const pad  = n => String(n).padStart(2, "0");
-      const nombre = `Inmovilizados_${ahora.getFullYear()}-${pad(ahora.getMonth() + 1)}-${pad(ahora.getDate())}_${pad(ahora.getHours())}${pad(ahora.getMinutes())}.html`;
-      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = nombre;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+})();`,
+      });
       const sinImg = cods.size - Object.keys(imgs).length;
-      toast(`Listo: ${nombre} (${(blob.size / 1048576).toFixed(1)} MB` +
-            (sinImg ? `, ${sinImg} sin imagen)` : ")"));
+      fotoDescargar(html, "Inmovilizados", ahora, sinImg ? `${sinImg} sin imagen` : "");
     } catch (e) {
       toast("❌ " + e.message, "err");
     } finally {
@@ -5168,6 +5204,16 @@ ${inmFotoJs(codigo)}
   let recBarChart     = null;
   let recProvChart    = null;
   const REC_PAGE_SIZE = 25;
+
+  // Para "GENERAR HTML" (ver recGenerarHtml): el panel tal como viene en el
+  // HTML y la última respuesta de cada consulta, por URL (promesa del JSON).
+  const recPanelOriginal = document.getElementById("tab-recepciones")?.outerHTML || "";
+  const recFotoResp = new Map();
+  async function recPedir(url) {
+    const res = await fetch(url);
+    if (res.ok) recFotoResp.set(String(url).replace(API, ""), res.clone().json().catch(() => null));
+    return res;
+  }
 
   // Únicos rubros que se muestran en la pestaña; el resto se descarta al cargar.
   // La comparación ignora tildes y mayúsculas para no depender de cómo estén
@@ -5604,7 +5650,7 @@ ${inmFotoJs(codigo)}
     }
 
     try {
-      const res = await fetch(`${API}/api/pg/recepciones`);
+      const res = await recPedir(`${API}/api/pg/recepciones`);
       if (!res.ok) throw new Error((await res.json()).error || "Sin conexión");
       const { rows } = await res.json();
       recAllData = rows.filter(r => REC_RUBROS_SET.has(recNormRubro(r.rubro)));
@@ -5672,7 +5718,7 @@ ${inmFotoJs(codigo)}
     const empty = document.getElementById("rec-costo-empty");
     empty.style.display = "block";
     empty.textContent = "Consultando PostgreSQL…";
-    const pedir = url => fetch(url).then(async r => { if (!r.ok) throw new Error((await r.json()).error); return r.json(); });
+    const pedir = url => recPedir(url).then(async r => { if (!r.ok) throw new Error((await r.json()).error); return r.json(); });
     const [costo, grupos] = await Promise.allSettled([
       pedir(`${API}/api/pg/recepciones/costo-mensual`),
       pedir(`${API}/api/pg/recepciones/grupos`),
@@ -6375,6 +6421,92 @@ ${inmFotoJs(codigo)}
     } catch (e) {
       document.getElementById("rec-aux-estado").textContent = "⚠ " + e.message;
       btn.disabled = false;
+    }
+  }
+
+  // ── GENERAR HTML: foto de la pestaña ──
+  // Ver "Foto HTML de una pestaña" (fotoArmar). Como acá los filtros trabajan en
+  // el navegador sobre datos traídos una sola vez, en la foto siguen andando:
+  // arranca exactamente como estaba (filtros, orden, página, desplegables,
+  // plegables y modo de las matrices) y se puede seguir filtrando. Las tablas
+  // de clasificación quedan de solo lectura, con lo último guardado.
+  document.getElementById("rec-generar-html")?.addEventListener("click", recGenerarHtml);
+
+  async function recGenerarHtml() {
+    const btn = document.getElementById("rec-generar-html");
+    const textoBtn = btn.textContent;
+    btn.disabled = true;
+    try {
+      btn.textContent = "Preparando…";
+      const datos = {};
+      for (const [k, p] of recFotoResp) { const d = await p; if (d != null) datos[k] = d; }
+      if (!datos["/api/pg/recepciones"] || !datos["/api/pg/recepciones/costo-mensual"])
+        throw new Error("Esperá a que termine de cargar la pestaña.");
+      // La clasificación va como está guardada ahora (pudo cambiar después de cargarla)
+      datos["/api/pg/recepciones/grupos"] = { rows: recAuxFilas, articulos: recArtFilas };
+      const codigo = fotoCodigo("Recepciones", "Nivel de servicio");
+
+      btn.textContent = "Armando…";
+      const ahora = new Date();
+      const plegado = pref => document.getElementById(`${pref}-body`).classList.contains("collapsed");
+      const modo = pref => document.querySelector(`#${pref}-modo button.on`)?.dataset.modo || "monto";
+      // Orden exacto de las filas filtradas (con empates, depende de cómo se ordenó antes)
+      const posicion = new Map(recAllData.map((r, i) => [r, i]));
+      const valores = {};
+      ["rec-rubro-filter", "rec-un-filter", "rec-fecha-min", "rec-fecha-max", "rec-q-cod", "rec-q-desc"]
+        .forEach(id => { valores[id] = document.getElementById(id).value; });
+      const html = await fotoArmar({
+        titulo: `Recepciones · foto del ${fotoFechaTxt(ahora)}`,
+        subtitulo: "Reporte de indicadores - Insumos · arranca con los filtros de ese momento; se puede seguir filtrando",
+        panel: recPanelOriginal,
+        ocultar: ["rec-generar-html", "rec-btn-actualizar", "rec-aux-guardar", "rec-aux-descartar"],
+        cssExtra: `#rec-aux-body input, #rec-aux-body select { pointer-events: none; }
+  #rec-aux-body button[onclick^="recArtAgregar"], .rec-art-quitar { display: none !important; }`,
+        datos,
+        foto: {
+          fecha: fotoFechaTxt(ahora),
+          estado: {
+            valores,
+            sort: recSort, page: recPage, auxOrden: recAuxOrden,
+            orden: recFilteredData.map(r => posicion.get(r)),
+            costoOff: { rubro: [...recCostoOff.rubro], grupo: [...recCostoOff.grupo], tipo: [...recCostoOff.tipo] },
+            plegados: { "rec-aux": plegado("rec-aux"), "rec-mp": plegado("rec-mp") },
+            modos: { "rec-mc": modo("rec-mc"), "rec-mp": modo("rec-mp") },
+          },
+        },
+        ayudantes: [nsEsc, fmtNum, renderPagination, toast],
+        constantes: { MES_NOMBRES },
+        codigo,
+        arranque: `(async () => {
+  const e = window.FOTO.estado;
+  ["rubro", "grupo", "tipo"].forEach(k => { recCostoOff[k].clear(); e.costoOff[k].forEach(v => recCostoOff[k].add(v)); });
+  recAuxOrden = e.auxOrden;
+  // Plegables antes de dibujar, así los gráficos toman el ancho real
+  Object.entries(e.plegados).forEach(([pref, si]) => {
+    document.getElementById(pref + "-toggle").classList.toggle("collapsed", si);
+    document.getElementById(pref + "-body").classList.toggle("collapsed", si);
+  });
+  await Promise.all([recCargar(false), recCostoCargar()]);
+  Object.entries(e.valores).forEach(([id, v]) => { document.getElementById(id).value = v; });
+  recUpdateSliderLabels();
+  recSort = e.sort;
+  recFiltrar();
+  if (e.orden.every(i => recAllData[i])) recFilteredData = e.orden.map(i => recAllData[i]);
+  recPage = e.page;
+  recRender();
+  Object.entries(e.modos).forEach(([pref, m]) => {
+    const b = document.querySelector("#" + pref + "-modo button[data-modo='" + m + "']");
+    if (b && !b.classList.contains("on")) b.click();
+  });
+  document.getElementById("rec-ultima-act").textContent = "Foto del " + window.FOTO.fecha;
+})();`,
+      });
+      fotoDescargar(html, "Recepciones", ahora);
+    } catch (e) {
+      toast("❌ " + e.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = textoBtn;
     }
   }
 
