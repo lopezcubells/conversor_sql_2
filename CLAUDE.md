@@ -141,6 +141,21 @@ solo en 127.0.0.1). No duplica código:
   sumarlo a la lista de `armarPagina()`. Probarlo con `node consumo-local/servidor.js`
   (sin base responde 503, pero la página tiene que cargar sin errores).
 
+## Inmovilizados: "GENERAR HTML" (foto de la pestaña)
+
+El botón descarga un HTML autocontenido que **vuelve a dibujar la pestaña con
+su propio código**: corta de la página el bloque de JS entre los marcadores
+`// ── Inmovilizados ──` y `// ── Recepciones ──`, toma el panel tal como vino
+en el HTML (`inmPanelOriginal`), las últimas respuestas guardadas por
+`inmPedir` (todas las consultas de la pestaña pasan por ahí, no por `fetch`),
+Chart.js embebido y las miniaturas en base64 (las URL de imagen salen de
+`inmImgUrl`). Dentro de la foto un `fetch` falso responde con esos datos.
+Por eso: **no renombrar esos marcadores**, las consultas nuevas de la pestaña
+van con `inmPedir`, las imágenes con `inmImgUrl`, y si el bloque empieza a usar
+un ayudante de afuera (hoy solo `nsEsc`), sumarlo al armado en `inmGenerarHtml`.
+En `index.html` nunca escribir el cierre de etiqueta script literal, ni en un
+comentario: corta el script principal (va como `<\/script>`).
+
 ## Mapeo y Dependencias — mantenerlo SIEMPRE al día
 
 El botón ⓘ junto a "Cerrar sesión" abre un panel que muestra, para la pestaña

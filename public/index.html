@@ -1582,7 +1582,10 @@
   </div>
 
   <!-- 2. Gráfico evolución + Top 10 -->
-  <div class="section-heading"><h2>Evolución Costo Inmovilizados</h2></div>
+  <div class="section-heading" style="align-items:center">
+    <h2>Evolución Costo Inmovilizados</h2>
+    <button class="btn btn-primary" id="inm-generar-html" title="Descarga un HTML con la pestaña tal cual se ve ahora: gráficos, tooltips e imágenes. Se abre sin conexión y sin entrar a la app.">GENERAR HTML</button>
+  </div>
   <div id="inm-chart-status" style="font-size:13px;color:var(--muted);margin-bottom:8px"></div>
   <!-- Renglón 1: el gráfico (70 %) y las tarjetas de resumen (30 %) -->
   <div class="inm-fila1">
@@ -2864,6 +2867,7 @@
         "El Pareto solo incluye artículos con costo obsoleto mayor a cero, y respeta el filtro de rubros. La clase de cada artículo se calcula en el navegador con el acumulado de los anteriores: el que cruza el 80 % todavía es A.",
         "En el Pareto solo los artículos A van desplegados; los B se suman en una barra y los C en otra, al final.",
         "El gráfico no muestra etiquetas de datos: los valores están en el tooltip.",
+        "GENERAR HTML no consulta la base de nuevo: descarga una foto con las últimas respuestas de cada consulta de la pestaña (las mismas de arriba, con el filtro de rubros del momento), las miniaturas de R2 de los artículos A del Pareto y del Top 5 embebidas en base64, y Chart.js embebido. Se abre sin conexión ni login; el filtro de rubros queda fijo.",
       ],
     },
 
@@ -4163,6 +4167,28 @@
   let inmParetoFecha  = null;   // fecha más reciente de la vista
   let inmTipChart     = null;   // gráfico mini dentro del tooltip del Pareto
 
+  // ── Para "GENERAR HTML" (ver inmGenerarHtml) ──
+  // El panel tal como viene en el HTML, antes de que se dibuje nada: la foto lo
+  // vuelve a armar desde cero con este mismo código y los datos guardados.
+  const inmPanelOriginal = document.getElementById("tab-inmovilizados")?.outerHTML || "";
+  // Última respuesta de cada consulta de la pestaña, por URL (promesa del JSON).
+  const inmFotoResp = new Map();
+
+  // fetch de la pestaña: igual que fetch, pero se queda con una copia de la
+  // respuesta para poder meterla en la foto.
+  async function inmPedir(url) {
+    const res = await fetch(url);
+    if (res.ok) inmFotoResp.set(String(url).replace(API, ""), res.clone().json().catch(() => null));
+    return res;
+  }
+
+  // URL de la miniatura de un artículo. Dentro de la foto (window.INM_FOTO) las
+  // imágenes van embebidas; si no hay, "data:," falla y queda el recuadro 📷.
+  function inmImgUrl(cod) {
+    if (window.INM_FOTO) return window.INM_FOTO.imgs[String(cod)] || "data:,";
+    return `${API}/api/r2/imagen-codigo?cod=${encodeURIComponent(cod)}`;
+  }
+
   document.getElementById("inm-rubro-toggle").addEventListener("click", () => {
     document.getElementById("inm-rubro-toggle").classList.toggle("collapsed");
     document.getElementById("inm-rubro-body").classList.toggle("collapsed");
@@ -4187,7 +4213,7 @@
   async function inmInitRubros() {
     if (inmRubrosLoaded) return;
     try {
-      const res = await fetch(`${API}/api/pg/inmovilizados/rubros`);
+      const res = await inmPedir(`${API}/api/pg/inmovilizados/rubros`);
       if (!res.ok) throw new Error((await res.json()).error);
       const { rubros } = await res.json();
       const checks = document.getElementById("inm-rubro-checks");
@@ -4215,12 +4241,14 @@
     const rubros = inmGetRubros();
     const params = new URLSearchParams();
     rubros.forEach(r => params.append("rubros", r));
+    // La foto lleva solo las respuestas del filtro actual (los rubros se piden una vez)
+    for (const k of [...inmFotoResp.keys()]) if (!k.endsWith("/rubros")) inmFotoResp.delete(k);
 
     // Gráfico evolución
     const chartStatus = document.getElementById("inm-chart-status");
     chartStatus.textContent = "Consultando PostgreSQL…";
     try {
-      const res = await fetch(`${API}/api/pg/inmovilizados/evolucion?${params}`);
+      const res = await inmPedir(`${API}/api/pg/inmovilizados/evolucion?${params}`);
       if (!res.ok) throw new Error((await res.json()).error);
       const { rows } = await res.json();
       inmRenderChart(rows);
@@ -4230,7 +4258,7 @@
     // Todo en paralelo: cada bloque muestra su propio error si falla
     const pedirTop = async (orden, wrapId) => {
       try {
-        const res = await fetch(`${API}/api/pg/inmovilizados/top-obsoletos?orden=${orden}&${params}`);
+        const res = await inmPedir(`${API}/api/pg/inmovilizados/top-obsoletos?orden=${orden}&${params}`);
         if (!res.ok) throw new Error((await res.json()).error);
         const { rows } = await res.json();
         inmTopCosto = rows;
@@ -4243,7 +4271,7 @@
     const pedirRubros = async () => {
       const wrapId = "inm-top10-rubros-wrap";
       try {
-        const res = await fetch(`${API}/api/pg/inmovilizados/top-rubros?${params}`);
+        const res = await inmPedir(`${API}/api/pg/inmovilizados/top-rubros?${params}`);
         if (!res.ok) throw new Error((await res.json()).error);
         const { rows } = await res.json();
         inmTopRubros = rows;
@@ -4267,7 +4295,7 @@
 
   async function inmCargarCausas(params) {
     try {
-      const res = await fetch(`${API}/api/pg/inmovilizados/causas?${params}`);
+      const res = await inmPedir(`${API}/api/pg/inmovilizados/causas?${params}`);
       if (!res.ok) throw new Error((await res.json()).error);
       const { causas, responsables } = await res.json();
       inmCausasChart = inmBarrasH("inm-causas", inmCausasChart, causas, "#991b1b");
@@ -4347,7 +4375,7 @@
     const ids = ["inm-kpi-obsoleto", "inm-kpi-stock", "inm-kpi-pct"];
     ids.forEach(id => { document.getElementById(id).textContent = "…"; });
     try {
-      const res = await fetch(`${API}/api/pg/inmovilizados/resumen?${params}`);
+      const res = await inmPedir(`${API}/api/pg/inmovilizados/resumen?${params}`);
       if (!res.ok) throw new Error((await res.json()).error);
       inmRenderResumen(await res.json());
     } catch (e) {
@@ -4384,7 +4412,7 @@
     const info = document.getElementById("inm-agot-info");
     info.textContent = "Consultando PostgreSQL…";
     try {
-      const res = await fetch(`${API}/api/pg/inmovilizados/agotamiento?${params}`);
+      const res = await inmPedir(`${API}/api/pg/inmovilizados/agotamiento?${params}`);
       if (!res.ok) throw new Error((await res.json()).error);
       const { rows } = await res.json();
       inmRenderAgotamiento(rows);
@@ -4408,7 +4436,7 @@
     const num = v => Math.round(parseFloat(v) || 0).toLocaleString("es-AR");
     grilla.innerHTML = rows.map((r, i) => `
       <div class="inm-agot">
-        <img class="inm-agot-img" alt="" src="${API}/api/r2/imagen-codigo?cod=${encodeURIComponent(r.cod_corto)}">
+        <img class="inm-agot-img" alt="" src="${inmImgUrl(r.cod_corto)}">
         <div class="inm-agot-rubro">${nsEsc(r.rubro || "(sin rubro)")}</div>
         <div class="inm-agot-nombre" title="${nsEsc(r.cod_corto)} - ${nsEsc(r.descripcion)}">${nsEsc(r.cod_corto)} - ${nsEsc(r.descripcion)}</div>
         <div class="inm-agot-kpis">
@@ -4484,7 +4512,7 @@
     const info = document.getElementById("inm-pareto-info");
     info.textContent = "Consultando PostgreSQL…";
     try {
-      const res = await fetch(`${API}/api/pg/inmovilizados/pareto?${params}`);
+      const res = await inmPedir(`${API}/api/pg/inmovilizados/pareto?${params}`);
       if (!res.ok) throw new Error((await res.json()).error);
       const { rows, fecha } = await res.json();
       inmParetoData  = rows;
@@ -4741,7 +4769,7 @@
           </div>`;
       } else {
         el.innerHTML = `
-          <img class="inm-tip-img" alt="" src="${API}/api/r2/imagen-codigo?cod=${encodeURIComponent(r.cod_corto)}">
+          <img class="inm-tip-img" alt="" src="${inmImgUrl(r.cod_corto)}">
           <div style="min-width:0">
             <div class="inm-tip-rubro">${nsEsc(r.rubro || "(sin rubro)")}</div>
             <div class="inm-tip-titulo">${nsEsc(r.cod_corto)} - ${nsEsc(r.descripcion)} <span style="color:${INM_ABC_COLOR[r.clase]}">(clase ${r.clase})</span></div>
@@ -4948,6 +4976,185 @@
   async function initInmovilizados() {
     await inmInitRubros();
     inmLoad();
+  }
+
+  // ── GENERAR HTML: foto de la pestaña ──
+  // Arma un HTML autocontenido que vuelve a dibujar la pestaña con este mismo
+  // código (el bloque de JS de Inmovilizados, cortado de la página por sus
+  // marcadores), las respuestas guardadas por inmPedir, Chart.js embebido y las
+  // miniaturas en base64. Así conserva gráficos, leyendas y tooltips (con su
+  // imagen y su gráfico mini), y se abre sin conexión ni login. El filtro de
+  // rubros queda congelado: la foto solo tiene los datos de ese filtro.
+  document.getElementById("inm-generar-html")?.addEventListener("click", inmGenerarHtml);
+
+  // Texto seguro para meter dentro de un bloque script (sin cierres de etiqueta).
+  // Ojo: en este archivo nunca escribir el cierre de script literal, ni en un
+  // comentario: cortaría el script principal. Va siempre como "<\/script>".
+  const inmFotoJs   = t => String(t).replace(/<\/script/gi, "<\\/script");
+  const inmFotoJson = v => JSON.stringify(v).replace(/</g, "\\u003c");
+
+  // Miniatura como data URL, achicada (en la pestaña se ven a 64 y 120 px de alto)
+  async function inmFotoImagen(cod) {
+    const res = await fetch(inmImgUrl(cod));
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    try {
+      const bmp = await createImageBitmap(blob);
+      const k = Math.min(1, 320 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement("canvas");
+      c.width  = Math.max(1, Math.round(bmp.width * k));
+      c.height = Math.max(1, Math.round(bmp.height * k));
+      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+      if (bmp.close) bmp.close();
+      const url = c.toDataURL("image/webp", 0.85);   // webp conserva la transparencia
+      return url.startsWith("data:image/webp") ? url : c.toDataURL("image/png");
+    } catch {
+      // Formatos que no se pueden decodificar a bitmap (SVG, por ejemplo): tal cual
+      return await new Promise(ok => {
+        const fr = new FileReader();
+        fr.onload = () => ok(fr.result); fr.onerror = () => ok(null);
+        fr.readAsDataURL(blob);
+      });
+    }
+  }
+
+  async function inmGenerarHtml() {
+    const btn = document.getElementById("inm-generar-html");
+    const textoBtn = btn.textContent;
+    btn.disabled = true;
+    try {
+      // 1. Datos: las últimas respuestas de cada consulta
+      btn.textContent = "Preparando…";
+      const datos = {};
+      for (const [k, p] of inmFotoResp) { const d = await p; if (d != null) datos[k] = d; }
+      if (!Object.keys(datos).some(k => k.includes("/pareto"))) throw new Error("Esperá a que termine de cargar la pestaña.");
+
+      // 2. El código de la pestaña, tal cual está en esta página
+      const fuente = [...document.scripts].map(s => s.textContent)
+        .find(t => t.includes("\n  // ── Inmovilizados ──\n")) || "";
+      const ini = fuente.indexOf("\n  // ── Inmovilizados ──\n");
+      const fin = fuente.indexOf("\n  // ── Recepciones ──\n", ini);
+      if (ini < 0 || fin < 0) throw new Error("No se encontró el código de la pestaña.");
+      const codigo = fuente.slice(ini, fin);
+
+      // 3. Chart.js y datalabels embebidos (si el CDN no responde, quedan enlazados)
+      btn.textContent = "Bibliotecas…";
+      const libs = [];
+      for (const s of document.querySelectorAll('script[src*="chart.umd"], script[src*="chartjs-plugin-datalabels"]')) {
+        try {
+          const r = await fetch(s.src);
+          if (!r.ok) throw new Error();
+          libs.push(`<script>${inmFotoJs(await r.text())}<\/script>`);
+        } catch { libs.push(`<script src="${s.src}"><\/script>`); }
+      }
+
+      // 4. Imágenes: artículos A del Pareto (los que tienen tooltip con miniatura) y el Top 5
+      const cods = new Set(inmParetoFilas.filter(r => !r.grupo).map(r => String(r.cod_corto)));
+      const agot = Object.entries(datos).find(([k]) => k.includes("/agotamiento"));
+      ((agot && agot[1].rows) || []).forEach(r => cods.add(String(r.cod_corto)));
+      const pendientes = [...cods], imgs = {};
+      let hechas = 0;
+      const trabajar = async () => {
+        while (pendientes.length) {
+          const cod = pendientes.shift();
+          try { const url = await inmFotoImagen(cod); if (url) imgs[cod] = url; } catch {}
+          btn.textContent = `Imágenes ${++hechas}/${cods.size}…`;
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, trabajar));
+
+      // 5. Estado de la pantalla y armado
+      btn.textContent = "Armando…";
+      const ahora   = new Date();
+      const elegidos = inmGetRubros();
+      const total   = document.querySelectorAll("#inm-rubro-checks input").length;
+      const estado  = {
+        rubros: elegidos,
+        ocultas: [...inmEvolOcultas],
+        filtroColapsado: document.getElementById("inm-rubro-body").classList.contains("collapsed"),
+      };
+      const fechaTxt = ahora.toLocaleString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      const alcance  = !total || !elegidos.length || elegidos.length === total ? "todos los rubros"
+                     : `${elegidos.length} de ${total} rubros`;
+      const css   = [...document.querySelectorAll("style")].map(s => s.textContent).join("\n");
+      const panel = inmPanelOriginal
+        .replace(/<button[^>]*id="inm-generar-html"[\s\S]*?<\/button>/, "")
+        .replace('class="pane"', 'class="pane active"');
+
+      const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Inmovilizados · foto del ${nsEsc(fechaTxt)}</title>
+<style>${css}</style>
+<style>
+  .inm-foto-cab { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+                  padding: 22px 32px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .inm-foto-cab h1 { font-size: 18px; font-weight: 700; }
+  .inm-foto-cab div { font-size: 12px; color: var(--muted); }
+  #inm-rubro-checks label { cursor: default !important; }
+</style>
+</head>
+<body>
+<div class="inm-foto-cab">
+  <h1>Inmovilizados · foto del ${nsEsc(fechaTxt)}</h1>
+  <div>Reporte de indicadores - Insumos · ${nsEsc(alcance)} · el filtro de rubros queda fijo en la foto</div>
+</div>
+${panel}
+<div id="toast"></div>
+${libs.join("\n")}
+<script>
+window.INM_FOTO = { datos: ${inmFotoJson(datos)}, imgs: ${inmFotoJson(imgs)}, estado: ${inmFotoJson(estado)} };
+// Las consultas se responden con los datos guardados al generar la foto
+window.fetch = async url => {
+  const d = window.INM_FOTO.datos[String(url)];
+  return new Response(JSON.stringify(d === undefined ? { error: "Dato no incluido en la foto" } : d),
+                      { status: d === undefined ? 404 : 200, headers: { "Content-Type": "application/json" } });
+};
+const API = "";
+${inmFotoJs(nsEsc.toString())}
+${inmFotoJs(codigo)}
+(async () => {
+  const e = window.INM_FOTO.estado;
+  await inmInitRubros();
+  const marcados = new Set(e.rubros);
+  document.querySelectorAll("#inm-rubro-checks input").forEach(cb => {
+    cb.checked = marcados.has(cb.value);
+    cb.disabled = true;
+    cb.closest("label").style.borderColor = cb.checked ? "var(--accent)" : "var(--border)";
+  });
+  document.querySelectorAll("#inm-rubro-body button").forEach(b => { b.disabled = true; });
+  if (e.filtroColapsado) {
+    document.getElementById("inm-rubro-toggle").classList.add("collapsed");
+    document.getElementById("inm-rubro-body").classList.add("collapsed");
+  }
+  inmEvolOcultas.clear();
+  e.ocultas.forEach(t => inmEvolOcultas.add(t));
+  await inmLoad();
+})();
+<\/script>
+</body>
+</html>`;
+
+      // 6. Descarga
+      const pad  = n => String(n).padStart(2, "0");
+      const nombre = `Inmovilizados_${ahora.getFullYear()}-${pad(ahora.getMonth() + 1)}-${pad(ahora.getDate())}_${pad(ahora.getHours())}${pad(ahora.getMinutes())}.html`;
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = nombre;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      const sinImg = cods.size - Object.keys(imgs).length;
+      toast(`Listo: ${nombre} (${(blob.size / 1048576).toFixed(1)} MB` +
+            (sinImg ? `, ${sinImg} sin imagen)` : ")"));
+    } catch (e) {
+      toast("❌ " + e.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = textoBtn;
+    }
   }
 
   // ── Recepciones ──
